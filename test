@@ -347,6 +347,33 @@ local function hexCode(text)
     if hex and #hex==3 then hex=hex:gsub(".",function(c) return c..c end) end
     if hex and #hex==6 then return hex:upper() end
 end
+-- Store confirmed colours in the runtime's local workspace across sessions.
+local configPath="ChessDuelAdvisor-colours.json"
+local colourKeys={"ChessDuelOriginColour","ChessDuelDestinationColour"}
+local configFields={"from","to"}
+local colourConfig={}
+local fileStorage=type(readfile)=="function" and type(writefile)=="function"
+local diskConfig={}
+if fileStorage then
+    local ok,decoded=pcall(function()
+        return http:JSONDecode(readfile(configPath))
+    end)
+    if ok and type(decoded)=="table" then diskConfig=decoded end
+end
+for index,field in ipairs(configFields) do
+    colourConfig[field]=hexCode(pg:GetAttribute(colourKeys[index])) or hexCode(diskConfig[field]) or defaults[index]
+end
+local function rememberColour(index,hex)
+    colourConfig[configFields[index]]=hex
+    pg:SetAttribute(colourKeys[index],hex)
+    if not fileStorage then return false end
+    if diskConfig.from==colourConfig.from and diskConfig.to==colourConfig.to then return true end
+    local ok=pcall(function()
+        writefile(configPath,http:JSONEncode(colourConfig))
+    end)
+    if ok then diskConfig=table.clone(colourConfig) end
+    return ok
+end
 -- One floating picker serves both markers. HSV stays unrounded while dragging.
 local function createPicker()
     local backdrop=Instance.new("TextButton")
@@ -524,7 +551,6 @@ local function createPicker()
 end
 local openPicker=createPicker()
 for index,caption in ipairs({"From square","To square"}) do
-    local key=index==1 and "ChessDuelOriginColour" or "ChessDuelDestinationColour"
     local row=addRow(caption:lower().." marker highlight colour color hex "..(index==1 and "origin source" or "destination target"),32)
     local heading=widget(row,"TextLabel",caption,0,0,235,24)
     local swatch=widget(row,"TextButton","",250,0,28,24)
@@ -536,17 +562,19 @@ for index,caption in ipairs({"From square","To square"}) do
         swatch.BackgroundColor3=tint
         field.Text="#"..hex
         heading.Text=caption
-        if persist~=false then pg:SetAttribute(key,hex) end
+        if persist and not rememberColour(index,hex) then
+            heading.Text=caption.." (session only)"
+        end
         local mark=marks[index]
         if mark and mark.root.Parent then
             for _,edge in ipairs(mark.edges) do edge.BackgroundColor3=tint end
         end
     end
-    apply(hexCode(pg:GetAttribute(key)) or defaults[index])
+    apply(colourConfig[configFields[index]],false)
     field.FocusLost:Connect(function()
         local hex=hexCode(field.Text)
         if hex then
-            apply(hex)
+            apply(hex,true)
         else
             field.Text="#"..markerColours[index]:ToHex():upper()
             heading.Text=caption.." (use #RRGGBB)"
