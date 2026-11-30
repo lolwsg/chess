@@ -229,7 +229,7 @@ panel.Parent=gui
 local scale=Instance.new("UIScale",panel)
 local function fit()
     local size=gui.AbsoluteSize
-    scale.Scale=math.clamp(math.min((size.X-12)/438,(size.Y-12)/246),.01,1)
+    scale.Scale=math.clamp(math.min((size.X-12)/438,(size.Y-12)/400),.01,1)
 end
 gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
 fit()
@@ -302,13 +302,14 @@ search.ClearTextOnFocus=false
 local clear=widget(body,"TextButton","Clear",364,8,48,24)
 clear.Activated:Connect(function() search.Text="" end)
 
+local activeTab="Motion"
 local rows={}
-local function addRow(words,height)
+local function addRow(words,height,tab)
     local frame=Instance.new("Frame")
     frame.Size=UDim2.fromOffset(402,height)
     frame.BackgroundTransparency=1
     frame.Parent=body
-    table.insert(rows,{frame=frame,words=words,height=height})
+    table.insert(rows,{frame=frame,words=words,height=height,tab=tab or "Chess"})
     return frame
 end
 local analysisRow=addRow("analysis move advisor status stockfish position evaluation",48)
@@ -584,7 +585,7 @@ for index,caption in ipairs({"From square","To square"}) do
         openPicker(swatch,markerColours[index],apply)
     end)
 end
-local empty=widget(body,"TextLabel","No matching controls",10,42,402,24)
+local empty=widget(body,"TextLabel","No matching controls",10,74,402,24)
 local function cancel()
     epoch+=1
     for _,mark in ipairs(marks) do mark.root:Destroy() end
@@ -638,24 +639,169 @@ local function highlight(cells,m)
         marks[k]={root=root,edges=edges}
     end
 end
+-- The practice dummy and its overlays exist entirely inside this GUI.
+local function buildPractice()
+    local preview=addRow("practice dummy preview motion overlay",100,"Preview")
+    local stage=Instance.new("Frame")
+    stage.Size=UDim2.fromOffset(402,92)
+    stage.BackgroundColor3=color(23,26,32)
+    stage.BorderColor3=color(50,54,62)
+    stage.ClipsDescendants=true
+    stage.Parent=preview
+    local function shape(parent,x,y,w,h,tint)
+        local part=Instance.new("Frame")
+        part.Position=UDim2.fromOffset(x,y)
+        part.Size=UDim2.fromOffset(w,h)
+        part.BackgroundColor3=tint
+        part.BorderSizePixel=0
+        part.Parent=parent
+        return part
+    end
+    local ground=78
+    shape(stage,0,ground,402,1,color(65,72,85))
+    local dummy=shape(stage,0,0,20,27,color(0,0,0))
+    dummy.BackgroundTransparency=1
+    local steel=color(162,183,217)
+    shape(dummy,6,0,8,8,steel)
+    shape(dummy,5,9,10,10,accent)
+    shape(dummy,1,9,3,11,steel)
+    shape(dummy,16,9,3,11,steel)
+    shape(dummy,5,20,4,7,steel)
+    shape(dummy,11,20,4,7,steel)
+    local box=Instance.new("UIStroke",dummy)
+    box.Color=steel
+    local nameTag=widget(dummy,"TextLabel","Dummy",-20,-17,60,16)
+    nameTag.TextXAlignment=Enum.TextXAlignment.Center
+    local distanceTag=widget(stage,"TextLabel","",8,3,116,16)
+    local healthTag=widget(stage,"TextLabel","100 HP",331,3,65,16)
+    local trace=shape(stage,0,0,1,1,steel)
+    trace.AnchorPoint=Vector2.new(.5,.5)
+    local options={Boxes=false,Names=true,Distance=true,Health=false,Tracers=false}
+    local enabled=true
+    local guard=false
+    local power=3
+    local x,y,vx,vy=0,0,0,0
+    local runService=game:GetService("RunService")
+    local moving
+    local feedback=widget(stage,"TextLabel","Ready",8,ground+1,386,13)
+    feedback.TextSize=12
+    local function draw()
+        dummy.Position=UDim2.fromOffset(24+x,ground-27-y)
+        distanceTag.Text=string.format("%.1f studs",math.sqrt(x*x+y*y)/10)
+        local dx,dy=x,-y-13
+        trace.Position=UDim2.fromOffset(34+dx/2,ground+dy/2)
+        trace.Size=UDim2.fromOffset(math.sqrt(dx*dx+dy*dy),1)
+        trace.Rotation=math.deg(math.atan2(dy,dx))
+        trace.Visible=enabled and options.Tracers
+        box.Enabled=enabled and options.Boxes
+        nameTag.Visible=enabled and options.Names
+        distanceTag.Visible=enabled and options.Distance
+        healthTag.Visible=enabled and options.Health
+    end
+    local function stop()
+        if moving then moving:Disconnect() moving=nil end
+    end
+    gui.Destroying:Connect(stop)
+    local function launch(jump)
+        stop()
+        x,y=0,0
+        vx=jump and 0 or 70+power*47
+        vy=jump and 168 or 72+power*13
+        if guard and not jump then vx,vy=0,0 end
+        feedback.Text=jump and "Jump" or guard and "Launch blocked" or "Launched"
+        draw()
+        if vy==0 then return end
+        local elapsed=0
+        moving=runService.Heartbeat:Connect(function(dt)
+            elapsed+=dt
+            -- Sample the arc by elapsed time so it lands consistently at any frame rate.
+            local t=math.min(elapsed,2*vy/330)
+            x=vx*t
+            y=math.max(0,vy*t-165*t*t)
+            draw()
+            if elapsed>=2*vy/330 then stop() feedback.Text="Landed" end
+        end)
+    end
+    local powerRow=addRow("launch power level strength",32,"Motion")
+    widget(powerRow,"TextLabel","Launch power",0,0,132,24)
+    local powerButtons={}
+    for i=1,6 do
+        local b=widget(powerRow,"TextButton",tostring(i),134+(i-1)*45,0,40,24)
+        powerButtons[i]=b
+        local function selectLevel()
+            power=i
+            for n,btn in ipairs(powerButtons) do btn.BackgroundColor3=n==power and accent or color(28,28,28) end
+        end
+        b.BackgroundColor3=i==power and accent or color(28,28,28)
+        b.Activated:Connect(selectLevel)
+    end
+    local function toggle(row,label,left,width,value,change)
+        local b=widget(row,"TextButton","",left,0,width,24)
+        local function paint()
+            b.Text=label..(value and " / On" or " / Off")
+            b.BorderColor3=value and accent or color(50,50,50)
+        end
+        paint()
+        b.Activated:Connect(function()
+            value=not value
+            paint()
+            change(value)
+            draw()
+        end)
+    end
+    local guardRow=addRow("anti-fling guard protection",32,"Motion")
+    toggle(guardRow,"Anti-fling",0,140,guard,function(v) guard=v end)
+    local actions=addRow("launch fling jump reset dummy",32,"Motion")
+    widget(actions,"TextButton","Launch dummy",0,0,145,24).Activated:Connect(function() launch(false) end)
+    widget(actions,"TextButton","Jump",151,0,122,24).Activated:Connect(function() launch(true) end)
+    widget(actions,"TextButton","Reset",279,0,123,24).Activated:Connect(function()
+        stop() x,y=0,0 feedback.Text="Ready" draw()
+    end)
+    local master=addRow("overlay esp enable",32,"Overlay")
+    toggle(master,"Dummy overlay",0,155,enabled,function(v) enabled=v end)
+    for _,pair in ipairs({{"Boxes","Names"},{"Distance","Health"},{"Tracers"}}) do
+        local row=addRow(table.concat(pair," "):lower(),32,"Overlay")
+        for i,key in ipairs(pair) do
+            toggle(row,key,(i-1)*204,198,options[key],function(v) options[key]=v end)
+        end
+    end
+    draw()
+end
+buildPractice()
 local function diagnostic(err) status.Text=tostring(err) end
 local function resize()
     local query=search.Text:lower():match("^%s*(.-)%s*$")
-    local y=42
+    local y=74
     for _,row in ipairs(rows) do
-        row.frame.Visible=row.words:find(query,1,true)~=nil
+        row.frame.Visible=(row.tab==activeTab or row.tab=="Preview" and activeTab~="Chess") and row.words:find(query,1,true)~=nil
         if row.frame.Visible then
             row.frame.Position=UDim2.fromOffset(10,y)
             y+=row.height
         end
     end
-    empty.Visible=y==42
+    empty.Visible=y==74
     if empty.Visible then y+=32 end
     body.Size=UDim2.fromOffset(422,y+4)
     panel.Size=UDim2.fromOffset(collapsed and 168 or 438,collapsed and 29 or y+43)
     body.Visible=not collapsed
     tooltip.Visible=false
 end
+local tabs={}
+local function selectTab(name)
+    activeTab=name
+    for tab,button in pairs(tabs) do
+        button.BorderColor3=tab==name and accent or color(50,50,50)
+        button.TextColor3=tab==name and color(255,255,255) or color(164,169,180)
+    end
+    search.Text=""
+    resize()
+end
+for i,name in ipairs({"Motion","Overlay","Chess"}) do
+    local button=widget(body,"TextButton",name,10+(i-1)*136,41,130,23)
+    tabs[name]=button
+    button.Activated:Connect(function() selectTab(name) end)
+end
+selectTab(activeTab)
 search:GetPropertyChangedSignal("Text"):Connect(resize)
 resize()
 minimize.Activated:Connect(function()
