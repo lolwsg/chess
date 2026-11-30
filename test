@@ -281,6 +281,46 @@ local close=widget(panel,"TextButton","X",405,5,22,19)
 title.Size=UDim2.new(1,-78,0,24)
 minimize.Position=UDim2.new(1,-60,0,5)
 close.Position=UDim2.new(1,-33,0,5)
+local mouseToggle=widget(panel,"TextButton","Unlock mouse [RShift]",8,4,165,21)
+mouseToggle.ZIndex=2
+local function bindMouseUnlock()
+    local runService=game:GetService("RunService")
+    local binding="ChessDuelMouseUnlock_"..http:GenerateGUID(false)
+    local savedBehaviour,savedIcon
+    local function unlock()
+        inputService.MouseBehavior=Enum.MouseBehavior.Default
+        inputService.MouseIconEnabled=true
+    end
+    local function restore()
+        if savedBehaviour==nil then return end
+        runService:UnbindFromRenderStep(binding)
+        close.Modal=false
+        inputService.MouseBehavior=savedBehaviour
+        inputService.MouseIconEnabled=savedIcon
+        savedBehaviour=nil
+        mouseToggle.Text="Unlock mouse [RShift]"
+    end
+    local function toggle()
+        if savedBehaviour~=nil then restore() return end
+        savedBehaviour=inputService.MouseBehavior
+        savedIcon=inputService.MouseIconEnabled
+        close.Modal=true
+        unlock()
+        runService:BindToRenderStep(binding,Enum.RenderPriority.Camera.Value+1,unlock)
+        mouseToggle.Text="Restore mouse [RShift]"
+    end
+    mouseToggle.Activated:Connect(toggle)
+    local key=inputService.InputBegan:Connect(function(input,processed)
+        if input.KeyCode==Enum.KeyCode.RightShift and not processed and not inputService:GetFocusedTextBox() then
+            toggle()
+        end
+    end)
+    gui.Destroying:Connect(function()
+        key:Disconnect()
+        restore()
+    end)
+end
+bindMouseUnlock()
 local collapsed=false
 local body=Instance.new("Frame")
 body.Position=UDim2.fromOffset(8,31)
@@ -783,6 +823,7 @@ local function resize()
     if empty.Visible then y+=32 end
     body.Size=UDim2.fromOffset(422,y+4)
     panel.Size=UDim2.fromOffset(collapsed and 168 or 438,collapsed and 29 or y+43)
+    mouseToggle.Visible=not collapsed
     body.Visible=not collapsed
     tooltip.Visible=false
 end
