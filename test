@@ -350,13 +350,13 @@ end
 -- One floating picker serves both markers. HSV stays unrounded while dragging.
 local function createPicker()
     local backdrop=Instance.new("TextButton")
-    backdrop.Name="DismissColourPicker"
+    backdrop.Name="ConfirmColourOnPanel"
     backdrop.Text=""
     backdrop.BackgroundTransparency=1
     backdrop.Size=UDim2.fromScale(1,1)
     backdrop.ZIndex=10
     backdrop.Visible=false
-    backdrop.Parent=gui
+    backdrop.Parent=panel
 
     local function block(parent,x,y,w,h,tint)
         local f=Instance.new("Frame")
@@ -373,7 +373,8 @@ local function createPicker()
     popup.Visible=false
     local zoom=Instance.new("UIScale",popup)
     block(popup,1,1,228,2,accent).BorderSizePixel=0
-    widget(popup,"TextLabel","Color picker",6,4,216,18).TextSize=13
+    widget(popup,"TextLabel","Color picker",6,4,85,18).TextSize=13
+    widget(popup,"TextLabel","Double-tap to apply",92,4,134,18).TextSize=12
 
     local whiteTint=color(255,255,255)
     local blackTint=color(0,0,0)
@@ -407,7 +408,9 @@ local function createPicker()
         field.ClearTextOnFocus=false
         field.TextSize=13
     end
-    local commit,held,surface
+    local applyColour,original,held,surface
+    local pressPoint,pressTime,lastTapPoint,lastTapTime,lastKind
+    local moved=false
     local h,sat,v=0,0,0
     local function render(save)
         local tint=Color3.fromHSV(h,sat,v)
@@ -416,7 +419,7 @@ local function createPicker()
         tick.Position=UDim2.fromScale(0,h)
         hex.Text="#"..tint:ToHex():lower()
         rgb.Text=string.format("%d, %d, %d",math.round(tint.R*255),math.round(tint.G*255),math.round(tint.B*255))
-        if save and commit then commit(tint:ToHex():upper()) end
+        if save and applyColour then applyColour(tint:ToHex():upper(),false) end
     end
     local function loadTint(tint)
         local hue,saturation,value=tint:ToHSV()
@@ -424,13 +427,13 @@ local function createPicker()
         sat,v=saturation,value
     end
     hex.FocusLost:Connect(function()
-        if not commit then return end
+        if not applyColour then return end
         local code=hexCode(hex.Text)
         if code then loadTint(Color3.fromHex(code)) end
         render(code~=nil)
     end)
     rgb.FocusLost:Connect(function()
-        if not commit then return end
+        if not applyColour then return end
         local r,g,b=rgb.Text:match("^%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*$")
         local valid=r and tonumber(r)<=255 and tonumber(g)<=255 and tonumber(b)<=255
         if valid then loadTint(color(tonumber(r),tonumber(g),tonumber(b))) end
@@ -453,30 +456,48 @@ local function createPicker()
             local kind=input.UserInputType
             if held or (kind~=Enum.UserInputType.Touch and kind~=Enum.UserInputType.MouseButton1) then return end
             held,surface=input,area
-            move(Vector2.new(input.Position.X,input.Position.Y))
+            pressPoint=Vector2.new(input.Position.X,input.Position.Y)
+            pressTime=os.clock()
+            moved=false
+            if area~=shade then lastTapPoint=nil end
+            move(pressPoint)
         end)
     end
-    local function dismiss()
+    local function finish(confirm)
         if not popup.Visible then return end
         if hex:IsFocused() then hex:ReleaseFocus() end
         if rgb:IsFocused() then rgb:ReleaseFocus() end
-        held,surface,commit=nil,nil,nil
+        local selected=Color3.fromHSV(h,sat,v):ToHex():upper()
+        applyColour(confirm and selected or original,confirm)
+        held,surface,applyColour,lastTapPoint=nil,nil,nil,nil
         popup.Visible=false
         backdrop.Visible=false
     end
-    backdrop.Activated:Connect(dismiss)
+    backdrop.Activated:Connect(function() finish(true) end)
     local changed=inputService.InputChanged:Connect(function(input)
         if held and (input==held or (held.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)) then
-            move(Vector2.new(input.Position.X,input.Position.Y))
+            local point=Vector2.new(input.Position.X,input.Position.Y)
+            if (point-pressPoint).Magnitude>8 then moved=true end
+            move(point)
         end
     end)
     local ended=inputService.InputEnded:Connect(function(input)
-        if input==held then held,surface=nil,nil end
+        if input~=held then return end
+        local point=Vector2.new(input.Position.X,input.Position.Y)
+        local now=os.clock()
+        local tap=surface==shade and not moved and (point-pressPoint).Magnitude<=8 and now-pressTime<=.45
+        held,surface=nil,nil
+        if not tap then lastTapPoint=nil return end
+        if lastTapPoint and lastKind==input.UserInputType and now-lastTapTime<=.4 and (point-lastTapPoint).Magnitude<=12 then
+            finish(true)
+        else
+            lastTapPoint,lastTapTime,lastKind=point,now,input.UserInputType
+        end
     end)
     local key=inputService.InputBegan:Connect(function(input)
-        if input.KeyCode==Enum.KeyCode.Escape then dismiss() end
+        if input.KeyCode==Enum.KeyCode.Escape then finish(false) end
     end)
-    gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(dismiss)
+    gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() finish(false) end)
     gui.Destroying:Connect(function()
         changed:Disconnect()
         ended:Disconnect()
@@ -492,7 +513,8 @@ local function createPicker()
         popup.Position=UDim2.fromOffset(
             math.clamp(pos.X,4,math.max(4,size.X-230*factor-4)),
             math.clamp(y,4,math.max(4,size.Y-252*factor-4)))
-        commit=apply
+        applyColour=apply
+        original=tint:ToHex():upper()
         h=0
         loadTint(tint)
         render(false)
@@ -508,13 +530,13 @@ for index,caption in ipairs({"From square","To square"}) do
     local swatch=widget(row,"TextButton","",250,0,28,24)
     local field=widget(row,"TextBox","",288,0,114,24)
     field.ClearTextOnFocus=false
-    local function apply(hex)
+    local function apply(hex,persist)
         local tint=Color3.fromHex(hex)
         markerColours[index]=tint
         swatch.BackgroundColor3=tint
         field.Text="#"..hex
         heading.Text=caption
-        pg:SetAttribute(key,hex)
+        if persist~=false then pg:SetAttribute(key,hex) end
         local mark=marks[index]
         if mark and mark.root.Parent then
             for _,edge in ipairs(mark.edges) do edge.BackgroundColor3=tint end
