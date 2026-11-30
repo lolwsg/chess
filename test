@@ -641,9 +641,9 @@ local function highlight(cells,m)
 end
 -- The practice dummy and its overlays exist entirely inside this GUI.
 local function buildPractice()
-    local preview=addRow("practice dummy preview motion overlay",100,"Preview")
+    local preview=addRow("practice dummy preview motion overlay",112,"Preview")
     local stage=Instance.new("Frame")
-    stage.Size=UDim2.fromOffset(402,92)
+    stage.Size=UDim2.fromOffset(402,104)
     stage.BackgroundColor3=color(23,26,32)
     stage.BorderColor3=color(50,54,62)
     stage.ClipsDescendants=true
@@ -657,7 +657,7 @@ local function buildPractice()
         part.Parent=parent
         return part
     end
-    local ground=78
+    local ground=90
     shape(stage,0,ground,402,1,color(65,72,85))
     local dummy=shape(stage,0,0,20,27,color(0,0,0))
     dummy.BackgroundTransparency=1
