@@ -1,1 +1,839 @@
+-- Made by x4axq. Chess analysis panel for the supplied runtime.
+-- Reads the displayed board and move list.
+local START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+local files = "abcdefgh"
+local function square(s) return files:find(s:sub(1,1),1,true)-1+16*(tonumber(s:sub(2))-1) end
+local function name(i) return files:sub(i%16+1,i%16+1)..(math.floor(i/16)+1) end
+local function valid(i) return i>=0 and i<120 and i%16<8 end
+local function white(p) return p==p:upper() end
+local knight={33,31,18,14,-33,-31,-18,-14}
+local diag={15,17,-15,-17}
+local line={16,-16,1,-1}
+local all={15,17,-15,-17,16,-16,1,-1}
+local function attacked(b,i,w)
+    local function has(j,p) return valid(j) and b[j]==(w and p or p:lower()) end
+    local back=w and -16 or 16
+    if has(i+back+1,"P") or has(i+back-1,"P") then return true end
+    for _,d in ipairs(knight) do if has(i+d,"N") then return true end end
+    for idx,d in ipairs(all) do
+        local j=i+d
+        if has(j,"K") then return true end
+        while valid(j) do
+            if b[j] then
+                if has(j,"Q") or has(j,idx<=4 and "B" or "R") then return true end
+                break
+            end
+            j+=d
+        end
+    end
+    return false
+end
+local function check(s,w) return attacked(s.b,w and s.wk or s.bk,not w) end
+local function parse(f)
+    local t=string.split(f," ")
+    assert(#t==6,"Enter all six FEN fields")
+    local s={b={},w=t[2]=="w",rights=t[3],half=tonumber(t[5]),full=tonumber(t[6])}
+    assert(s.w or t[2]=="b","Invalid turn")
+    assert(t[5]:match("^%d+$") and t[6]:match("^%d+$") and s.full>=1,"Invalid move counters")
+    local rows=string.split(t[1],"/")
+    assert(#rows==8,"Expected eight ranks")
+    local counts={P=0,p=0}
+    for r,row in ipairs(rows) do
+        local x=0
+        for p in row:gmatch(".") do
+            if p:match("[1-8]") then x+=tonumber(p)
+            else
+                assert(x<8 and p:match("[pnbrqkPNBRQK]"),"Invalid placement")
+                local i=(8-r)*16+x
+                s.b[i]=p
+                if p:upper()=="K" then local k=white(p) and "wk" or "bk"; assert(not s[k],"Duplicate king"); s[k]=i end
+                if p:upper()=="P" then counts[p]+=1; assert(r>1 and r<8 and counts[p]<=8,"Invalid pawn placement") end
+                x+=1
+            end
+        end
+        assert(x==8,"Incorrect rank width")
+    end
+    assert(s.wk and s.bk,"Both kings required")
+    local homes={K={4,7},Q={4,0},k={116,119},q={116,112}}
+    if s.rights=="-" then s.rights="" else
+        assert(#s.rights>0,"Missing castling rights")
+        local seen={}
+        for c in s.rights:gmatch(".") do local h=homes[c]; assert(h and not seen[c] and s.b[h[1]]==(white(c) and "K" or "k") and s.b[h[2]]==(white(c) and "R" or "r"),"Invalid castling rights"); seen[c]=true end
+    end
+    if t[4]~="-" then
+        assert(t[4]:match(s.w and "^[a-h]6$" or "^[a-h]3$"),"Invalid en passant rank")
+        s.ep=square(t[4]); local d=s.w and 16 or -16
+        assert(not s.b[s.ep] and not s.b[s.ep+d] and s.half==0 and s.b[s.ep-d]==(s.w and "p" or "P"),"Invalid en passant position")
+    end
+    assert(not check(s,not s.w),"Previous mover is in check")
+    return s
+end
+local function placement(b)
+    local rows={}
+    for r=7,0,-1 do
+        local row,n="",0
+        for x=0,7 do local p=b[r*16+x]; if p then if n>0 then row..=n; n=0 end; row..=p else n+=1 end end
+        table.insert(rows,row..(n>0 and tostring(n) or ""))
+    end
+    return table.concat(rows,"/")
+end
+local function fen(s)
+    return table.concat({placement(s.b),s.w and "w" or "b",s.rights~="" and s.rights or "-",s.ep and name(s.ep) or "-",s.half,s.full}," ")
+end
+local function play(s,m)
+    local a,z,p=m[1],m[2],s.b[m[1]]
+    local n=table.clone(s); n.b=table.clone(s.b); local b=n.b
+    local pawn=p:upper()=="P"
+    n.half=(pawn or b[z]) and 0 or s.half+1
+    n.full=s.full+(s.w and 0 or 1); n.w=not s.w; n.ep=nil
+    if pawn and z==s.ep then b[z+(s.w and -16 or 16)]=nil end
+    if pawn and math.abs(z-a)==32 then n.ep=(z+a)/2 end
+    b[a]=nil; b[z]=m[3] or p
+    if p:upper()=="K" then
+        n[s.w and "wk" or "bk"]=z
+        n.rights=n.rights:gsub(s.w and "[KQ]" or "[kq]","")
+        if math.abs(z-a)==2 then local h=z>a and a+3 or a-4; b[(z+a)/2]=b[h]; b[h]=nil end
+    end
+    local corners={[0]="Q",[7]="K",[112]="q",[119]="k"}
+    for _,i in ipairs({a,z}) do if corners[i] then n.rights=n.rights:gsub(corners[i],"") end end
+    return n
+end
+local function moves(s)
+    local list,b={},s.b
+    for a,p in pairs(b) do if white(p)==s.w then
+        local k=p:upper()
+        local function add(z)
+            if k=="P" and (z<8 or z>=112) then
+                for c in (s.w and "QRBN" or "qrbn"):gmatch(".") do table.insert(list,{a,z,c}) end
+            else table.insert(list,{a,z}) end
+        end
+        if k=="P" then
+            local d=s.w and 16 or -16
+            if not b[a+d] then add(a+d); if math.floor(a/16)==(s.w and 1 or 6) and not b[a+2*d] then add(a+2*d) end end
+            for _,j in ipairs({a+d-1,a+d+1}) do if valid(j) and (j==s.ep or b[j] and white(b[j])~=s.w) then add(j) end end
+        else
+            local dirs=k=="N" and knight or k=="B" and diag or k=="R" and line or all
+            for _,d in ipairs(dirs) do local j=a+d
+                while valid(j) do
+                    if b[j] and white(b[j])==s.w then break end
+                    add(j)
+                    if b[j] or k=="N" or k=="K" then break end
+                    j+=d
+                end
+            end
+            if k=="K" and not check(s,s.w) then for _,d in ipairs({1,-1}) do
+                local c=d==1 and "K" or "Q"
+                if s.rights:find(s.w and c or c:lower(),1,true) and not b[a+d] and not b[a+2*d] and (d==1 or not b[a-3]) and not attacked(b,a+d,not s.w) then add(a+2*d) end
+            end end
+        end
+    end end
+    return list
+end
+-- StockfishOnline: non-commercial remote chess position analysis.
+local http=game:GetService("HttpService")
+local stockfishUrl="https://stockfish.online/api/s/v2.php"
+local cache,cacheOrder={},{}
+local function stockfish(position,target)
+    local key=position.."|"..target
+    if cache[key] then return cache[key] end
+    local url=stockfishUrl.."?fen="..http:UrlEncode(position).."&depth="..target
+    local response=http:JSONDecode(game:HttpGet(url))
+    if typeof(response)~="table" or response.success~=true then error("Stockfish service rejected the position") end
+    if typeof(response.bestmove)~="string" then error("Stockfish returned no move") end
+    local uci=response.bestmove:match("^bestmove%s+([a-h][1-8][a-h][1-8][qrbn]?)")
+    if not uci then error("Stockfish returned an invalid move") end
+    local result={uci=uci,evaluation=tonumber(response.evaluation),mate=tonumber(response.mate)}
+    if not result.evaluation and not result.mate then error("Stockfish returned no evaluation") end
+    cache[key]=result
+    table.insert(cacheOrder,key)
+    if #cacheOrder>64 then cache[table.remove(cacheOrder,1)]=nil end
+    return result
+end
+-- Sprite identities calibrated against the observed starting array.
+local sprites={
+    ["115225807911302"]="P",["89764885361194"]="N",["80281927019132"]="B",
+    ["103391638779841"]="R",["118620401880741"]="Q",["115164967554779"]="K",
+    ["70452849677091"]="p",["136899428984320"]="n",["101214090182304"]="b",
+    ["110879867494108"]="r",["94821738771746"]="q",["139566358250123"]="k"
+}
+local player=game:GetService("Players").LocalPlayer
+local pg=assert(player:FindFirstChildOfClass("PlayerGui"),"PlayerGui unavailable")
+local function boardAvailable()
+    local screen=pg:FindFirstChild("ChessUI")
+    local root=screen and screen:FindFirstChild("Screen") and screen.Screen:FindFirstChild("Root")
+    local board=root and root:FindFirstChild("Board")
+    return board and board.Visible and board:FindFirstChild("Squares") and board:FindFirstChild("Pieces")
+end
+local function snapshot()
+    assert(game.PlaceId==89083628291452,"Snapshot requires the inspected place")
+    assert(boardAvailable(),"Waiting for the match board")
+    local board=pg.ChessUI.Screen.Root.Board
+    local xs,ys={},{}
+    for _,cell in ipairs(board.Squares:GetChildren()) do
+        local f,r=cell:FindFirstChild("File"),cell:FindFirstChild("Rank")
+        if f and f.Text:match("^[a-h]$") then xs[f.Text]=cell.AbsolutePosition.X end
+        if r and r.Text:match("^[1-8]$") then ys[r.Text]=cell.AbsolutePosition.Y end
+    end
+    local function nearest(labels,pos,spacing)
+        local best,err=nil,math.huge
+        for label,v in pairs(labels) do if math.abs(v-pos)<err then best,err=label,math.abs(v-pos) end end
+        assert(err<spacing*0.08,"Board is moving or has an unknown layout")
+        return best
+    end
+    for i=1,8 do assert(xs[files:sub(i,i)] and ys[tostring(i)],"Missing coordinate labels") end
+    local dx,dy=math.abs(xs.a-xs.h)/7,math.abs(ys["1"]-ys["8"])/7
+    local b={}
+    for _,v in ipairs(board.Pieces:GetChildren()) do if v:IsA("ImageLabel") and v.Visible then
+        local p=assert(sprites[v.Image:match("(%d+)$")],"Unknown piece theme")
+        local i=square(nearest(xs,v.AbsolutePosition.X,dx)..nearest(ys,v.AbsolutePosition.Y,dy))
+        assert(not b[i],"Overlapping pieces"); b[i]=p
+    end end
+    local cells={}
+    for _,cell in ipairs(board.Squares:GetChildren()) do
+        if cell.Name=="Cell" then
+            local coord=nearest(xs,cell.AbsolutePosition.X,dx)..nearest(ys,cell.AbsolutePosition.Y,dy)
+            cells[square(coord)]=cell
+        end
+    end
+    return placement(b),ys["1"]>ys["8"] and "White below" or "Black below",cells
+end
+local id="ChessDuelOfflineStudy"
+local old=pg:FindFirstChild(id)
+local resumeFen=nil
+if old then
+    resumeFen=old:GetAttribute("TrackedFEN")
+    if not resumeFen then
+        for _,v in ipairs(old:GetDescendants()) do
+            if v:IsA("TextBox") and v.TextEditable and pcall(parse,v.Text) then resumeFen=v.Text; break end
+        end
+    end
+    old:Destroy()
+end
+local gui=Instance.new("ScreenGui")
+gui.Name=id
+gui.ResetOnSpawn=false
+gui.IgnoreGuiInset=true
+gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
+gui.Parent=pg
 
+local color=Color3.fromRGB
+local accent=color(0,85,255)
+local panel=Instance.new("Frame")
+panel.AnchorPoint=Vector2.new(.5,.5)
+panel.Position=UDim2.fromScale(.5,.5)
+panel.BackgroundColor3=color(28,28,28)
+panel.BorderSizePixel=1
+panel.BorderColor3=accent
+panel.Parent=gui
+
+local scale=Instance.new("UIScale",panel)
+local function fit()
+    local size=gui.AbsoluteSize
+    scale.Scale=math.clamp(math.min((size.X-12)/438,(size.Y-12)/246),.01,1)
+end
+gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+fit()
+
+local function widget(parent,class,caption,x,y,w,h)
+    local o=Instance.new(class)
+    o.Position=UDim2.fromOffset(x,y)
+    o.Size=UDim2.fromOffset(w,h)
+    o.Font=Enum.Font.Code
+    o.TextSize=14
+    o.TextColor3=color(250,250,250)
+    o.Text=caption
+    o.BackgroundColor3=color(28,28,28)
+    o.BorderColor3=color(50,50,50)
+    if class=="TextLabel" then
+        o.BackgroundTransparency=1
+        o.TextXAlignment=Enum.TextXAlignment.Left
+    end
+    o.Parent=parent
+    return o
+end
+local title=widget(panel,"TextLabel","Made by x4axq",8,2,360,24)
+title.TextXAlignment=Enum.TextXAlignment.Right
+title.Active=true
+local inputService=game:GetService("UserInputService")
+local pointer,origin,center
+title.InputBegan:Connect(function(event)
+    local kind=event.UserInputType
+    if kind~=Enum.UserInputType.Touch and kind~=Enum.UserInputType.MouseButton1 then return end
+    pointer=event
+    origin=Vector2.new(event.Position.X,event.Position.Y)
+    center=panel.AbsolutePosition-gui.AbsolutePosition+panel.AbsoluteSize/2
+end)
+local drag=inputService.InputChanged:Connect(function(event)
+    if not pointer then return end
+    if event~=pointer and not (pointer.UserInputType==Enum.UserInputType.MouseButton1 and event.UserInputType==Enum.UserInputType.MouseMovement) then return end
+    local pos=center+Vector2.new(event.Position.X,event.Position.Y)-origin
+    local half=panel.AbsoluteSize/2
+    local extent=gui.AbsoluteSize
+    panel.Position=UDim2.fromOffset(math.clamp(pos.X,half.X,math.max(half.X,extent.X-half.X)),math.clamp(pos.Y,half.Y,math.max(half.Y,extent.Y-half.Y)))
+end)
+local release=inputService.InputEnded:Connect(function(event)
+    if event==pointer or event.UserInputType==Enum.UserInputType.MouseButton1 then pointer=nil end
+end)
+gui.Destroying:Connect(function() drag:Disconnect(); release:Disconnect() end)
+local minimize=widget(panel,"TextButton","-",378,5,22,19)
+local close=widget(panel,"TextButton","X",405,5,22,19)
+-- Keep header controls aligned to the same right edge at both widths.
+title.Size=UDim2.new(1,-78,0,24)
+minimize.Position=UDim2.new(1,-60,0,5)
+close.Position=UDim2.new(1,-33,0,5)
+local collapsed=false
+local body=Instance.new("Frame")
+body.Position=UDim2.fromOffset(8,31)
+body.Size=UDim2.fromOffset(422,103)
+body.BackgroundColor3=color(20,20,20)
+body.BorderColor3=color(50,50,50)
+body.Parent=panel
+local rule=Instance.new("Frame",body)
+rule.Size=UDim2.new(1,0,0,2)
+rule.BackgroundColor3=accent
+rule.BorderSizePixel=0
+
+local savedDepth=pg:GetAttribute("ChessDuelStudyDepth")
+local depth=typeof(savedDepth)=="number" and math.clamp(math.floor(savedDepth),1,15) or 10
+pg:SetAttribute("ChessDuelStudyDepth",depth)
+local search=widget(body,"TextBox","",10,8,346,24)
+search.PlaceholderText="Search controls..."
+search.ClearTextOnFocus=false
+local clear=widget(body,"TextButton","Clear",364,8,48,24)
+clear.Activated:Connect(function() search.Text="" end)
+
+local rows={}
+local function addRow(words,height)
+    local frame=Instance.new("Frame")
+    frame.Size=UDim2.fromOffset(402,height)
+    frame.BackgroundTransparency=1
+    frame.Parent=body
+    table.insert(rows,{frame=frame,words=words,height=height})
+    return frame
+end
+local analysisRow=addRow("analysis move advisor status stockfish position evaluation",48)
+widget(analysisRow,"TextLabel","Analysis",0,0,94,23)
+local status=widget(analysisRow,"TextLabel","Waiting for the match board",98,0,304,46)
+status.TextWrapped=true
+status.TextYAlignment=Enum.TextYAlignment.Top
+local depthRow=addRow("stockfish search depth strength help",32)
+widget(depthRow,"TextLabel","Search depth",0,0,200,24)
+local depthField=widget(depthRow,"TextBox",tostring(depth),288,0,70,24)
+depthField.ClearTextOnFocus=true
+depthField.PlaceholderText="1-15"
+local help=widget(depthRow,"TextButton","?",368,0,34,24)
+local tooltip=widget(depthRow,"TextLabel","Depth 1-15. Higher values search further and can take longer.",0,25,402,44)
+tooltip.TextWrapped=true
+tooltip.TextXAlignment=Enum.TextXAlignment.Center
+tooltip.BackgroundTransparency=0
+depthRow.ZIndex=2
+tooltip.ZIndex=3
+tooltip.Visible=false
+help.MouseEnter:Connect(function() tooltip.Visible=true end)
+help.MouseLeave:Connect(function() tooltip.Visible=false end)
+help.Activated:Connect(function() tooltip.Visible=true end)
+tooltip.Active=true
+tooltip.InputBegan:Connect(function() tooltip.Visible=false end)
+
+local watching=false
+local playerWhite=true
+local epoch=0
+local marks={}
+local markerColours={}
+local defaults={"FFC864","5AEEAD"}
+local function hexCode(text)
+    if type(text)~="string" then return end
+    local hex=text:match("^%s*#?(%x+)%s*$")
+    if hex and #hex==3 then hex=hex:gsub(".",function(c) return c..c end) end
+    if hex and #hex==6 then return hex:upper() end
+end
+-- One floating picker serves both markers. HSV stays unrounded while dragging.
+local function createPicker()
+    local backdrop=Instance.new("TextButton")
+    backdrop.Name="DismissColourPicker"
+    backdrop.Text=""
+    backdrop.BackgroundTransparency=1
+    backdrop.Size=UDim2.fromScale(1,1)
+    backdrop.ZIndex=10
+    backdrop.Visible=false
+    backdrop.Parent=gui
+
+    local function block(parent,x,y,w,h,tint)
+        local f=Instance.new("Frame")
+        f.Position=UDim2.fromOffset(x,y)
+        f.Size=UDim2.fromOffset(w,h)
+        f.BackgroundColor3=tint
+        f.BorderColor3=color(0,0,0)
+        f.Parent=parent
+        return f
+    end
+    local popup=block(gui,0,0,230,252,color(20,20,20))
+    popup.Active=true
+    popup.ZIndex=11
+    popup.Visible=false
+    local zoom=Instance.new("UIScale",popup)
+    block(popup,1,1,228,2,accent).BorderSizePixel=0
+    widget(popup,"TextLabel","Color picker",6,4,216,18).TextSize=13
+
+    local whiteTint=color(255,255,255)
+    local blackTint=color(0,0,0)
+    local square=block(popup,6,26,198,198,whiteTint)
+    local horizontal=Instance.new("UIGradient",square)
+    local shade=block(square,0,0,198,198,blackTint)
+    shade.BorderSizePixel=0
+    shade.Active=true
+    local vertical=Instance.new("UIGradient",shade)
+    vertical.Rotation=90
+    vertical.Transparency=NumberSequence.new(1,0)
+    local dot=block(shade,0,0,5,5,whiteTint)
+    dot.AnchorPoint=Vector2.new(.5,.5)
+    dot.BorderSizePixel=0
+    Instance.new("UICorner",dot).CornerRadius=UDim.new(1,0)
+    Instance.new("UIStroke",dot).Color=blackTint
+
+    local hueBar=block(popup,209,26,15,198,whiteTint)
+    hueBar.Active=true
+    local stops={}
+    for i=0,6 do
+        table.insert(stops,ColorSequenceKeypoint.new(i/6,Color3.fromHSV(i/6,1,1)))
+    end
+    local rainbow=Instance.new("UIGradient",hueBar)
+    rainbow.Rotation=90
+    rainbow.Color=ColorSequence.new(stops)
+    local tick=block(hueBar,0,0,15,1,whiteTint)
+    local hex=widget(popup,"TextBox","",6,229,106,19)
+    local rgb=widget(popup,"TextBox","",117,229,107,19)
+    for _,field in ipairs({hex,rgb}) do
+        field.ClearTextOnFocus=false
+        field.TextSize=13
+    end
+    local commit,held,surface
+    local h,sat,v=0,0,0
+    local function render(save)
+        local tint=Color3.fromHSV(h,sat,v)
+        horizontal.Color=ColorSequence.new(whiteTint,Color3.fromHSV(h,1,1))
+        dot.Position=UDim2.fromScale(sat,1-v)
+        tick.Position=UDim2.fromScale(0,h)
+        hex.Text="#"..tint:ToHex():lower()
+        rgb.Text=string.format("%d, %d, %d",math.round(tint.R*255),math.round(tint.G*255),math.round(tint.B*255))
+        if save and commit then commit(tint:ToHex():upper()) end
+    end
+    local function loadTint(tint)
+        local hue,saturation,value=tint:ToHSV()
+        if saturation>0 then h=hue end
+        sat,v=saturation,value
+    end
+    hex.FocusLost:Connect(function()
+        if not commit then return end
+        local code=hexCode(hex.Text)
+        if code then loadTint(Color3.fromHex(code)) end
+        render(code~=nil)
+    end)
+    rgb.FocusLost:Connect(function()
+        if not commit then return end
+        local r,g,b=rgb.Text:match("^%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*$")
+        local valid=r and tonumber(r)<=255 and tonumber(g)<=255 and tonumber(b)<=255
+        if valid then loadTint(color(tonumber(r),tonumber(g),tonumber(b))) end
+        render(valid)
+    end)
+    local function move(point)
+        local bounds=surface.AbsoluteSize
+        if bounds.X<=0 or bounds.Y<=0 then return end
+        local offset=point-Vector2.new(surface.AbsolutePosition.X,surface.AbsolutePosition.Y)
+        local y=math.clamp(offset.Y/bounds.Y,0,1)
+        if surface==hueBar then
+            h=y
+        else
+            sat,v=math.clamp(offset.X/bounds.X,0,1),1-y
+        end
+        render(true)
+    end
+    for _,area in ipairs({shade,hueBar}) do
+        area.InputBegan:Connect(function(input)
+            local kind=input.UserInputType
+            if held or (kind~=Enum.UserInputType.Touch and kind~=Enum.UserInputType.MouseButton1) then return end
+            held,surface=input,area
+            move(Vector2.new(input.Position.X,input.Position.Y))
+        end)
+    end
+    local function dismiss()
+        if not popup.Visible then return end
+        if hex:IsFocused() then hex:ReleaseFocus() end
+        if rgb:IsFocused() then rgb:ReleaseFocus() end
+        held,surface,commit=nil,nil,nil
+        popup.Visible=false
+        backdrop.Visible=false
+    end
+    backdrop.Activated:Connect(dismiss)
+    local changed=inputService.InputChanged:Connect(function(input)
+        if held and (input==held or (held.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)) then
+            move(Vector2.new(input.Position.X,input.Position.Y))
+        end
+    end)
+    local ended=inputService.InputEnded:Connect(function(input)
+        if input==held then held,surface=nil,nil end
+    end)
+    local key=inputService.InputBegan:Connect(function(input)
+        if input.KeyCode==Enum.KeyCode.Escape then dismiss() end
+    end)
+    gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(dismiss)
+    gui.Destroying:Connect(function()
+        changed:Disconnect()
+        ended:Disconnect()
+        key:Disconnect()
+    end)
+    return function(anchor,tint,apply)
+        local size=gui.AbsoluteSize
+        local factor=math.clamp(math.min(scale.Scale,(size.X-8)/230,(size.Y-8)/252),.01,1)
+        zoom.Scale=factor
+        local pos=anchor.AbsolutePosition-gui.AbsolutePosition
+        local below=pos.Y+anchor.AbsoluteSize.Y+4
+        local y=below+252*factor<=size.Y-4 and below or pos.Y-252*factor-4
+        popup.Position=UDim2.fromOffset(
+            math.clamp(pos.X,4,math.max(4,size.X-230*factor-4)),
+            math.clamp(y,4,math.max(4,size.Y-252*factor-4)))
+        commit=apply
+        h=0
+        loadTint(tint)
+        render(false)
+        backdrop.Visible=true
+        popup.Visible=true
+    end
+end
+local openPicker=createPicker()
+for index,caption in ipairs({"From square","To square"}) do
+    local key=index==1 and "ChessDuelOriginColour" or "ChessDuelDestinationColour"
+    local row=addRow(caption:lower().." marker highlight colour color hex "..(index==1 and "origin source" or "destination target"),32)
+    local heading=widget(row,"TextLabel",caption,0,0,235,24)
+    local swatch=widget(row,"TextButton","",250,0,28,24)
+    local field=widget(row,"TextBox","",288,0,114,24)
+    field.ClearTextOnFocus=false
+    local function apply(hex)
+        local tint=Color3.fromHex(hex)
+        markerColours[index]=tint
+        swatch.BackgroundColor3=tint
+        field.Text="#"..hex
+        heading.Text=caption
+        pg:SetAttribute(key,hex)
+        local mark=marks[index]
+        if mark and mark.root.Parent then
+            for _,edge in ipairs(mark.edges) do edge.BackgroundColor3=tint end
+        end
+    end
+    apply(hexCode(pg:GetAttribute(key)) or defaults[index])
+    field.FocusLost:Connect(function()
+        local hex=hexCode(field.Text)
+        if hex then
+            apply(hex)
+        else
+            field.Text="#"..markerColours[index]:ToHex():upper()
+            heading.Text=caption.." (use #RRGGBB)"
+        end
+    end)
+    swatch.Activated:Connect(function()
+        openPicker(swatch,markerColours[index],apply)
+    end)
+end
+local empty=widget(body,"TextLabel","No matching controls",10,42,402,24)
+local function cancel()
+    epoch+=1
+    for _,mark in ipairs(marks) do mark.root:Destroy() end
+    table.clear(marks)
+end
+local function highlight(cells,m)
+    if not m or not cells[m[1]] or not cells[m[2]] then return end
+    for k=1,2 do
+        local cell=cells[m[k]]
+        local tint=markerColours[k]
+        local size=math.min(cell.AbsoluteSize.X,cell.AbsoluteSize.Y)
+        local weight=math.clamp(math.round(size*.025),1,3)
+        local inset=math.clamp(math.round(size*.06),2,8)
+        local root=Instance.new("Frame")
+        root.Name=k==1 and "AdvisorOrigin" or "AdvisorDestination"
+        root.BackgroundTransparency=1
+        root.BorderSizePixel=0
+        root.Position=UDim2.fromOffset(inset,inset)
+        root.Size=UDim2.new(1,-2*inset,1,-2*inset)
+        root.ZIndex=100
+
+        local edges={}
+        local function edge(x,y,width,height)
+            local line=Instance.new("Frame")
+            line.BorderSizePixel=0
+            line.BackgroundColor3=tint
+            line.AnchorPoint=Vector2.new(x,y)
+            line.Position=UDim2.fromScale(x,y)
+            line.Size=UDim2.new(width.Scale,width.Offset,height.Scale,height.Offset)
+            line.ZIndex=101
+            line.Parent=root
+            table.insert(edges,line)
+        end
+        local thin=UDim.new(0,weight)
+        if k==1 then
+            local short=UDim.new(.19,0)
+            for x=0,1 do
+                for y=0,1 do
+                    edge(x,y,short,thin)
+                    edge(x,y,thin,short)
+                end
+            end
+        else
+            local full=UDim.new(1,0)
+            edge(0,0,full,thin)
+            edge(0,1,full,thin)
+            edge(0,0,thin,full)
+            edge(1,0,thin,full)
+        end
+        root.Parent=cell
+        marks[k]={root=root,edges=edges}
+    end
+end
+local function diagnostic(err) status.Text=tostring(err) end
+local function resize()
+    local query=search.Text:lower():match("^%s*(.-)%s*$")
+    local y=42
+    for _,row in ipairs(rows) do
+        row.frame.Visible=row.words:find(query,1,true)~=nil
+        if row.frame.Visible then
+            row.frame.Position=UDim2.fromOffset(10,y)
+            y+=row.height
+        end
+    end
+    empty.Visible=y==42
+    if empty.Visible then y+=32 end
+    body.Size=UDim2.fromOffset(422,y+4)
+    panel.Size=UDim2.fromOffset(collapsed and 168 or 438,collapsed and 29 or y+43)
+    body.Visible=not collapsed
+    tooltip.Visible=false
+end
+search:GetPropertyChangedSignal("Text"):Connect(resize)
+resize()
+minimize.Activated:Connect(function()
+    local topLeft=panel.AbsolutePosition-gui.AbsolutePosition
+    local right=topLeft.X+panel.AbsoluteSize.X
+    collapsed=not collapsed
+    minimize.Text=collapsed and "+" or "-"
+    resize()
+    local halfWidth=panel.Size.X.Offset*scale.Scale/2
+    local halfHeight=panel.Size.Y.Offset*scale.Scale/2
+    local viewport=gui.AbsoluteSize
+    panel.Position=UDim2.fromOffset(
+        math.clamp(right-halfWidth,halfWidth,math.max(halfWidth,viewport.X-halfWidth)),
+        math.clamp(topLeft.Y+halfHeight,halfHeight,math.max(halfHeight,viewport.Y-halfHeight)))
+end)
+close.Activated:Connect(function() gui:Destroy() end)
+gui.Destroying:Connect(cancel)
+local fade=game:GetService("TweenService"):Create(status,TweenInfo.new(.42,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{TextTransparency=0})
+local lastTracked=resumeFen and parse(resumeFen) or nil
+local function replayVisible(board)
+    local rows=pg.ChessUI.Screen.Root.Panel.Game.MoveList:GetDescendants()
+    local history={}
+    local count=0
+    for _,row in ipairs(rows) do
+        local ply=tonumber(row.Name:match("^Ply(%d+)$"))
+        if ply then history[ply]=row; count=math.max(count,ply) end
+    end
+    local state=parse(START)
+    for ply=1,count do
+        local row=history[ply]
+        if not row then return end
+        local san=row.TextLabel.Text:gsub("[%s+#?!]",""):gsub("0","O")
+        local icon=row:FindFirstChildWhichIsA("ImageLabel",true)
+        local piece=icon and sprites[icon.Image:match("(%d+)$")] or nil
+        local kind=piece and piece:upper() or "P"
+        local promo=san:match("=([QRBN])$")
+        local stem=san:gsub("=[QRBN]$","")
+        local dst=stem:sub(-2)
+        local prefix=stem:sub(1,-3):gsub("x",""):gsub("^[KQRBN]","")
+        local nextState=nil
+        for _,m in ipairs(moves(state)) do
+            local origin=name(m[1])
+            local k=state.b[m[1]]:upper()
+            local castle=k=="K" and math.abs(m[2]-m[1])==2
+            local match=castle and san==(m[2]>m[1] and "O-O" or "O-O-O")
+            if not castle then
+                match=k==kind and name(m[2])==dst and (not m[3] or m[3]:upper()==promo)
+                    and (prefix=="" or origin:find(prefix,1,true)~=nil)
+            end
+            if match then
+                local n=play(state,m)
+                if not check(n,state.w) then
+                    if nextState then return end
+                    nextState=n
+                end
+            end
+        end
+        if not nextState then return end
+        state=nextState
+    end
+    if placement(state.b)==board then return state end
+end
+local function recover(board)
+    local replayOk,replayed=pcall(replayVisible,board)
+    if replayOk and replayed then return replayed end
+    local ok,entered=false,nil
+    local seeds={parse(START)}
+    if ok then table.insert(seeds,1,entered) end
+    if lastTracked then table.insert(seeds,1,lastTracked) end
+    for _,seed in ipairs(seeds) do
+        if placement(seed.b)==board then return seed end
+    end
+    for _,seed in ipairs(seeds) do
+        local frontier={seed}
+        for ply=1,2 do
+            local nextLevel={}
+            local match=nil
+            for _,prior in ipairs(frontier) do
+                for _,m in ipairs(moves(prior)) do
+                    local child=play(prior,m)
+                    if not check(child,prior.w) then
+                        if placement(child.b)==board then
+                            if match and fen(match)~=fen(child) then return nil end
+                            match=child
+                        end
+                        if ply==1 then table.insert(nextLevel,child) end
+                    end
+                end
+            end
+            if match then return match end
+            frontier=nextLevel
+        end
+    end
+end
+local inFlight=false
+local pendingAnalysis=false
+local function analyze()
+    cancel()
+    if not gui.Parent then return end
+    if inFlight then pendingAnalysis=true; return end
+    local token=epoch
+    local s=lastTracked
+    if not s or not watching then return end
+    local legal={}
+    for _,candidate in ipairs(moves(s)) do
+        if not check(play(s,candidate),s.w) then table.insert(legal,candidate) end
+    end
+    if #legal==0 then
+        status.Text=check(s,s.w) and ("Checkmate - "..(s.w and "Black" or "White").." wins") or "Stalemate - draw"
+        return
+    end
+    if s.w~=playerWhite then status.Text="Opponent to move"; return end
+    local target=depth
+    inFlight=true
+    status.Text="Stockfish · Analyzing..."
+    local ok,result=pcall(stockfish,fen(s),target)
+    inFlight=false
+    if token==epoch and gui.Parent then
+        if not ok then
+            status.Text="Stockfish unavailable. Press Enter in Depth to retry."
+        else
+            local m=nil
+            for _,candidate in ipairs(legal) do
+                local uci=name(candidate[1])..name(candidate[2])..(candidate[3] or ""):lower()
+                if uci==result.uci then m=candidate; break end
+            end
+            if not m then
+                status.Text="Stockfish returned an illegal move."
+            else
+                local good,current,side,cells=pcall(snapshot)
+                if not good or current~=placement(s.b) then
+                    status.Text="Synchronizing board..."
+                else
+                    highlight(cells,m)
+                    local evaluation=result.mate and ((result.mate>0 and "White" or "Black").." mates in "..math.abs(result.mate)) or string.format("%+.2f pawns (White)",result.evaluation)
+                    status.Text=name(m[1]).."  →  "..name(m[2])..(m[3] or ""):lower().."   |   "..evaluation.."   |   SF depth "..target
+                    fade:Cancel(); status.TextTransparency=1; fade:Play()
+                end
+            end
+        end
+    end
+    if pendingAnalysis then
+        pendingAnalysis=false
+        if gui.Parent and watching then task.defer(analyze) end
+    end
+end
+depthField.FocusLost:Connect(function()
+    local requested=tonumber(depthField.Text)
+    local target=depth
+    if requested and requested==requested then target=math.clamp(math.floor(requested),1,15) end
+    depthField.Text=tostring(target)
+    pg:SetAttribute("ChessDuelStudyDepth",target)
+    depth=target
+    if watching then analyze() end
+end)
+local function track()
+    local ok,board,orientation=pcall(snapshot)
+    if not ok then diagnostic(board); return end
+    local state=recover(board)
+    if not state then
+
+        status.Text="Reading game history..."
+        while gui.Parent and not state do
+            task.wait(1)
+            if not gui.Parent or not boardAvailable() then return end
+            local good,current,side=pcall(snapshot)
+            if good then
+                board,orientation=current,side
+                state=recover(board)
+            end
+        end
+    end
+    watching=true
+    local function publish()
+        gui:SetAttribute("TrackedFEN",fen(state))
+        lastTracked=state
+        playerWhite=orientation=="White below"
+
+        task.defer(analyze)
+    end
+    publish()
+    local pending=false
+    local attempted=nil
+    local lastAttempt=0
+    while gui.Parent and watching do
+        task.wait(.35)
+        if not gui.Parent or not watching then break end
+        if not boardAvailable() then
+            watching=false; lastTracked=nil
+            gui:SetAttribute("TrackedFEN",nil)
+            cancel()
+            status.Text="Waiting for the next match"
+            return
+        end
+        local good,current,side=pcall(snapshot)
+        if good and current==placement(state.b) then
+            if pending or status.Text=="Synchronizing board..." then pending=false; attempted=nil; publish() end
+            continue
+        end
+        if not pending then
+            cancel(); status.Text="Synchronizing board..."; pending=true
+        end
+        local nextState=nil
+        if good then
+            for _,m in ipairs(moves(state)) do
+                local n=play(state,m)
+                if not check(n,state.w) and placement(n.b)==current then nextState=n; break end
+            end
+        end
+        if good and not nextState and (current~=attempted or os.clock()-(lastAttempt or 0)>1) then
+            lastAttempt=os.clock()
+            attempted=current
+            nextState=recover(current)
+        end
+        if nextState then
+            state=nextState; orientation=side; pending=false; attempted=nil; publish()
+        end
+    end
+end
+task.defer(function()
+    while gui.Parent do
+        local ok,allowed=pcall(boardAvailable)
+        if ok and allowed then
+            local success=pcall(track)
+            if not success then watching=false; cancel(); status.Text="Reconnecting..." end
+        else
+            status.Text="Waiting for the match board"
+        end
+        task.wait(.6)
+    end
+end)
